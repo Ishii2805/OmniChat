@@ -1,0 +1,16 @@
+#!/usr/bin/env node
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+
+const server = new Server(
+  { name: "omnichat-mcp-zoom", version: "0.1.0" },
+  { capabilities: { tools: {} } }
+);
+
+async function run() {
+  const transport = new StdioServerTransport();
+  await server.connect(transport);
+  console.error("mcp-zoom started");
+}
+
+run().catch(console.error);
