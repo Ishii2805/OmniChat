@@ -20,6 +20,7 @@ export default function IntegrationsPage() {
   const userId = (session?.user as { id?: string })?.id ?? "";
   const { integrations, setIntegrations, removeIntegration } = useIntegrationStore();
   const [loadingService, setLoadingService] = useState<string | null>(null);
+  const [githubError, setGithubError] = useState(false);
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: ["integrations", userId],
@@ -31,38 +32,25 @@ export default function IntegrationsPage() {
     if (data) setIntegrations(data);
   }, [data, setIntegrations]);
 
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("githubError")) {
+      setGithubError(true);
+      window.history.replaceState({}, "", window.location.pathname);
+    }
+  }, []);
+
   if (status === "unauthenticated") {
     redirect("/login");
   }
 
   const handleConnect = async (service: string, provider: string | null) => {
-    if (!provider) return; // Filesystem has no OAuth
+    if (provider !== "google" && provider !== "github") return;
     setLoadingService(service);
-
-    if (provider === "google") {
-      // Real Google OAuth Flow
-      window.location.href = `/api/auth/signin/${provider}?callbackUrl=/integrations`;
-    } else {
-      // Mock OAuth Flow for Universal Tools
-      try {
-        await fetch("/api/integrations", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            userId,
-            service,
-            accessToken: "mock_universal_token_123",
-            expiresAt: new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString(),
-            scopes: ["universal_mock_access"],
-          }),
-        });
-        await refetch();
-      } catch (err) {
-        console.error(err);
-      } finally {
-        setLoadingService(null);
-      }
-    }
+    window.location.href =
+      provider === "github"
+        ? "/api/integrations/github"
+        : `/api/auth/signin/${provider}?callbackUrl=/integrations`;
   };
 
   const handleDisconnect = async (service: string) => {
@@ -120,12 +108,23 @@ export default function IntegrationsPage() {
           </p>
         </motion.div>
 
+        {githubError && (
+          <div
+            role="alert"
+            className="mb-5 rounded-xl px-4 py-3 text-sm"
+            style={{ color: "var(--error)", background: "var(--error-bg)" }}
+          >
+            GitHub could not be connected. Check that the OAuth app callback URL is
+            <code className="mx-1">/api/integrations/github/callback</code> and try again.
+          </div>
+        )}
+
         {/* Stats bar */}
         <div className="grid grid-cols-3 gap-3 mb-8">
           {[
             { label: "Connected", value: integrations.filter((i) => i.status === "connected").length, color: "text-emerald-400" },
             { label: "Available", value: SERVICE_DEFINITIONS.length, color: "text-slate-400" },
-            { label: "Encrypted", value: integrations.length, color: "text-violet-400" },
+            { label: "Server configured", value: integrations.filter((i) => i.status === "configured").length, color: "text-sky-300" },
           ].map(({ label, value, color }) => (
             <div key={label} className="glass-card p-4 text-center">
               <p className={`text-2xl font-bold ${color}`}>{value}</p>

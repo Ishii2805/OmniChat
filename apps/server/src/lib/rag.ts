@@ -1,26 +1,27 @@
 import { Pinecone } from "@pinecone-database/pinecone";
+import OpenAI from "openai";
 
-// We'll mock embedding logic if the OpenAI key isn't present, 
-// since 'text-embedding-3-small' was requested in the design.
 const PINECONE_API_KEY = process.env.PINECONE_API_KEY;
 const PINECONE_INDEX = process.env.PINECONE_INDEX || "omnichat";
+const openai = process.env.OPENAI_API_KEY
+  ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
+  : null;
 
 let pinecone: Pinecone | null = null;
 if (PINECONE_API_KEY) {
   pinecone = new Pinecone({ apiKey: PINECONE_API_KEY });
 }
 
-/**
- * Generate an embedding for the given text.
- * Mocks the OpenAI API if no real key is configured.
- */
 export async function generateEmbedding(text: string): Promise<number[]> {
-  // In a real implementation:
-  // const response = await openai.embeddings.create({ model: "text-embedding-3-small", input: text });
-  // return response.data[0].embedding;
-  
-  // Mock embedding vector of size 1536
-  return new Array(1536).fill(0).map(() => Math.random() * 2 - 1);
+  if (!openai) {
+    throw new Error("OPENAI_API_KEY is required to generate document embeddings.");
+  }
+
+  const response = await openai.embeddings.create({
+    model: "text-embedding-3-small",
+    input: text,
+  });
+  return response.data[0].embedding;
 }
 
 export async function upsertDocumentChunks(
@@ -29,8 +30,8 @@ export async function upsertDocumentChunks(
   chunks: string[], 
   metadata: Record<string, any> = {}
 ) {
-  if (!pinecone) {
-    console.warn("[RAG] Pinecone not configured. Skipping upsert.");
+  if (!pinecone || !openai) {
+    console.warn("[RAG] Pinecone and OPENAI_API_KEY are required. Skipping upsert.");
     return;
   }
 
@@ -59,7 +60,7 @@ export async function upsertDocumentChunks(
 }
 
 export async function searchRelevantContext(userId: string, query: string, topK: number = 5) {
-  if (!pinecone) return [];
+  if (!pinecone || !openai) return [];
 
   try {
     const index = pinecone.Index(PINECONE_INDEX);

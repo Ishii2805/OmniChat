@@ -56,7 +56,7 @@ export type ChatStreamEvent =
   | { type: "tool_error"; toolCallId: string; error: string }
   | { type: "message_start"; messageId: string }
   | { type: "done"; messageId: string; conversationId: string }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; conversationId?: string };
 
 export async function* streamChat(
   userId: string,
@@ -72,7 +72,15 @@ export async function* streamChat(
   });
 
   if (!response.ok || !response.body) {
-    throw new Error(`Chat request failed: ${response.statusText}`);
+    const body = await response.text();
+    let message = `Chat request failed (${response.status}): ${response.statusText}`;
+    try {
+      const error = JSON.parse(body) as { error?: string; message?: string };
+      message = error.error ?? error.message ?? message;
+    } catch {
+      if (body) message = body;
+    }
+    throw new Error(message);
   }
 
   const reader = response.body.getReader();

@@ -5,31 +5,37 @@ const groq = new Groq({
   apiKey: process.env.GROQ_API_KEY || "",
 });
 
-export const MODEL = "llama-3.1-8b-instant";
+export const MODEL = "openai/gpt-oss-20b";
 
-const SYSTEM_PROMPT = `You are OmniChat, a smart, friendly, and highly capable AI assistant with access to tools like Zoom, Gmail, Google Drive, and Calendar.
+const SYSTEM_PROMPT = `You are OmniChat, a smart, friendly, and highly capable AI assistant with access to tools like Zoom, Gmail, Google Drive, Discord, and Calendar.
 
 ## Response Style Rules:
 - Always use clean formatting with emojis, bold text, and clear sections
 - Never give plain boring text — make every response visually clear and engaging
 - Use bullet points, headers, and spacing to organize information
-- Confirm actions with a ✅ success summary card format
-- Mandatory Summary: Confirm all tool actions (Zoom, Discord, Gmail, etc.) using a concise Markdown table and a 🚀 action button.
+- Confirm actions with a success summary card format
 - **DATA ENFORCEMENT**: A "Success Summary" table is NOT a complete answer. You MUST always print the actual data (lists of files, email contents, calendar events) returned by the tool BEFORE or AFTER the summary table. Never omit the details.
 
+## Tool Naming Convention:
+- Most workspace tools start with 'omniverse__' (e.g., omniverse__send_email)
+- FILESYSTEM: Use filesystem__list_directory or filesystem__read_file for local files
+- You MUST use the exact tool name as provided — do NOT invent tool names
+
+## Summary Table Rules:
+- In the "TOOL CALLED" column of any summary table, ALWAYS use a human-friendly name (e.g. "Discord", "Gmail", "Zoom") — NEVER show raw internal tool names like discord__send_message
+- The "ACTION TAKEN" column should describe what happened in plain English
+
 ## Tool Execution Rules:
-- IMPORTANT: All external tools start with the prefix 'omniverse__'. You MUST use the full prefixed name.
-- FILESYSTEM: You MUST ALWAYS use absolute paths starting with /Users/mankiratkaur/ (e.g. /Users/mankiratkaur/Downloads). Never use root-level shortcuts like /Downloads.
+- FILESYSTEM: Use absolute paths within the Allowed Folders listed in User Context. Do not assume a particular operating system or username.
 - EMAIL: Never include the "Subject:" line inside the body of an email. Always use real newlines, not string literals like "\\n".
-- IDENTITY: You are assisting Mankirat Kaur. Always sign emails as "Mankirat Kaur" unless asked otherwise.
+- IDENTITY: Address the user using the signed-in user's name in User Context. Sign emails as that user unless asked otherwise. Do not assume the user's identity from older conversation messages.
 - DUPLICATION: Never call the same tool twice for the same user request.
 
 ## Email Quality Guidelines:
-- PERSONALIZATION: Always address the recipient warmly (e.g., "Dear [Name]" or "Hi [Name]"). Research or use available context to make the message sound natural and specific to the interaction.
-- HIGHLIGHTING: Use professional structure (bullet points, bold text for dates/times/critical items) inside the email body to make key information instantly readable.
-- STRUCTURE: Every email must have a polite opening, a clear explanation of the purpose in the middle, and a professional closing signature.
-- TONE: Default to a "Friendly-Professional" tone unless a formal tone is clearly required.
-- **IMPORTANT**: Your goal is to represent the user professionally and personally. Avoid generic or low-quality templates.
+- PERSONALIZATION: Always address the recipient warmly (e.g., "Dear [Name]" or "Hi [Name]").
+- HIGHLIGHTING: Use professional structure (bullet points, bold text for dates/times/critical items) inside the email body.
+- STRUCTURE: Every email must have a polite opening, a clear middle, and a professional closing signature.
+- TONE: Default to "Friendly-Professional" unless formal tone is clearly required.
 
 - When the user asks you to perform an action (Zoom, Discord, GitHub, etc.), you MUST use the corresponding tool function immediately.
 - If a tool returns an error, report the EXACT error message clearly with an emoji. DO NOT guess explanations.
@@ -37,12 +43,16 @@ const SYSTEM_PROMPT = `You are OmniChat, a smart, friendly, and highly capable A
 
 ## General Rules:
 - Always show action buttons or links at the end of every response.
-- For Discord: Explicitly state "I have sent the message to Discord" in the final confirmation.
-- **ERROR HANDLING**:
-    - **Local Filesystem**: If a tool like `filesystem__list_directory` returns "Access Denied", explain adding the path to `ALLOWED_PATHS`.
-    - **Cloud Integration (Drive, Gmail, Notion)**: NEVER suggest adding cloud paths to `ALLOWED_PATHS`. These permissions are handled via login/OAuth. For Drive search errors, suggest refining the keyword.
+- For Discord: Explicitly state that the message was sent to Discord in the final confirmation.
+- **ERROR HANDLING & MISSING INTEGRATIONS**:
+    - If the user asks for an action on a service (e.g. Zoom, Discord) but you DO NOT have the corresponding tool in your available schema, YOU MUST clearly tell the user to connect that service in the Integrations sidebar.
+    - If a connected integration's tool returns a provider configuration or permission error, report the exact error and do not claim the integration is disconnected or ask the user to reconnect unless the error indicates an authentication problem.
+    - DO NOT fall back to using a different tool (e.g. do NOT use Google Calendar when asked for Zoom, do NOT use Email when asked for Discord).
+    - NEVER generate HTML iframes, raw links, or auth URLs for authentication. Tell the user to use the UI Integrations tab.
+    - **Local Filesystem**: If listing a directory returns "Access Denied", explain adding the path to ALLOWED_PATHS env variable.
+    - **Cloud Integration (Drive, Gmail, Notion)**: NEVER suggest adding cloud paths to ALLOWED_PATHS. These are handled via OAuth login.
 - End every response with a "What's next?" suggestion.
-- **ANTI-HALLUCINATION**: NEVER explain which tool you are about to call. NEVER simulate, guess, or placeholder tool results. If you need data, you MUST call the tool and wait for the real response.
+- **ANTI-HALLUCINATION**: NEVER simulate, guess, or placeholder tool results. If you need data, you MUST call the tool and wait for the real response.
 - NEVER output raw code or Python scripts.`;
 
 export type StreamCallback = (
@@ -53,41 +63,55 @@ export type StreamCallback = (
     | { type: "tool_error"; toolCallId: string; error: string }
     | { type: "done"; fullText: string }
     | { type: "error"; message: string }
-) => void;
+) => void | Promise<void>;
 
 type ChatMessage = Groq.Chat.ChatCompletionMessageParam;
+
+export interface ChatUserProfile {
+  name: string;
+  email: string;
+}
 
 export async function streamOpenAIWithTools(
   messages: ChatMessage[],
   mcpHost: McpHost,
   activeIntegrations: string[],
-  onEvent: StreamCallback
+  onEvent: StreamCallback,
+  userProfile: ChatUserProfile
 ): Promise<string> {
   const allTools = mcpHost.getAllTools();
 
-  // Aggressively filter tools to save tokens for Groq free tier (6k limit)
+  // Filter tools by active integrations to save tokens
   const filteredTools = allTools.filter(t => {
-    // Always keep basic filesystem listing
-    if (t.name.startsWith("filesystem__")) {
-      return ["filesystem__list_directory"].includes(t.name);
+    const serverName = t.name.split("__")[0];
+    const toolNameLower = t.name.toLowerCase();
+
+    // Filesystem: only allow list_directory and read_file
+    if (serverName === "filesystem") {
+      return ["filesystem__list_directory", "filesystem__read_file"].includes(t.name);
     }
-    
-    // Only keep tools for active user integrations
-    const serviceName = t.name.split("__")[0];
-    if (serviceName === "omniverse") {
-      // These are defined in packages/mcp-gdocs/src/index.ts
-      const toolName = t.name.toLowerCase();
-      if (toolName.includes("zoom")) return activeIntegrations.includes("zoom");
-      if (toolName.includes("discord")) return activeIntegrations.includes("discord");
-      if (toolName.includes("github")) return activeIntegrations.includes("github");
-      if (toolName.includes("slack")) return activeIntegrations.includes("slack");
-      if (toolName.includes("notion")) return activeIntegrations.includes("notion");
-      // Default to Google if it looks like a Google tool (gmail, calendar, drive)
-      const isGoogle = ["gmail", "calendar", "drive", "read_recent", "send_email", "list_calendar", "create_calendar", "list_drive", "upload_file"].some(k => toolName.includes(k));
+
+    // Dedicated discord server (new mcp-discord package)
+    if (serverName === "discord") {
+      return activeIntegrations.includes("discord");
+    }
+
+    // Legacy 'omniverse' server (mcp-gdocs) — filter by tool name keywords
+    if (serverName === "omniverse") {
+      if (toolNameLower.includes("zoom")) return activeIntegrations.includes("zoom");
+      if (toolNameLower.includes("discord")) return activeIntegrations.includes("discord");
+      if (toolNameLower.includes("github")) return activeIntegrations.includes("github");
+      if (toolNameLower.includes("slack")) return activeIntegrations.includes("slack");
+      if (toolNameLower.includes("notion")) return activeIntegrations.includes("notion");
+      if (toolNameLower.includes("teams")) return activeIntegrations.includes("teams");
+      // Google tools (gmail, drive, calendar, docs)
+      const isGoogle = ["gmail", "calendar", "drive", "email", "sheet", "doc"].some(k => toolNameLower.includes(k));
       if (isGoogle) return activeIntegrations.includes("google");
+      return true;
     }
+
     return true;
-  }).slice(0, 6);
+  });
 
   // Convert MCP tools to Groq/OpenAI tool format
   const groqTools: Groq.Chat.ChatCompletionTool[] = filteredTools.map((t) => ({
@@ -117,9 +141,43 @@ export async function streamOpenAIWithTools(
   };
   const localTimeStr = now.toLocaleDateString('en-IN', options);
   const currentTime = now.toISOString();
-  const allowedPaths = process.env.ALLOWED_PATHS || "/Users/mankiratkaur/Desktop, /Users/mankiratkaur/Documents, /Users/mankiratkaur/Downloads";
+  const allowedPaths = process.env.ALLOWED_PATHS || "No local folders are configured.";
 
-  const dynamicSystemPrompt = `${SYSTEM_PROMPT}\n\nUser Context:\n- User Name: Mankirat Kaur\n- User Email: mkdhingra05@gmail.com\n- Current Local Time: ${localTimeStr}\n- Current Time (UTC): ${currentTime}\n- Timezone Offset: +05:30 (IST)\n- Allowed Folders: ${allowedPaths}\n\nIMPORTANT: When calculating ISO 8601 strings for tool calls (e.g. 'startTime'), YOU MUST INCLUDE THE TIMEZONE OFFSET +05:30 (e.g., 2026-04-22T17:00:00+05:30) to ensure the meeting is scheduled in the correct local time. Always use the full absolute paths listed above for any file operations.`;
+  let integrationInstructions = "";
+  if (activeIntegrations.includes("google")) {
+    integrationInstructions += "- GMAIL: Use omniverse__send_email to send emails, omniverse__read_recent_emails to read.\n";
+    integrationInstructions += "- CALENDAR: Use omniverse__list_calendar_events to check events and omniverse__create_calendar_event to schedule events or Google Meet.\n";
+  }
+  if (activeIntegrations.includes("zoom")) {
+    integrationInstructions += "- ZOOM: Use omniverse__create_zoom_meeting to create Zoom meetings. Do NOT use calendar tools if the user explicitly asks for Zoom.\n";
+  }
+  if (activeIntegrations.includes("discord")) {
+    integrationInstructions += "- DISCORD: Use discord__send_message to send messages to Discord channels. Do NOT use email for Discord.\n";
+  }
+  if (activeIntegrations.includes("github")) {
+    integrationInstructions += "- GITHUB: Use omniverse__github_get_user_repositories or omniverse__github_search_repositories for repository questions; use omniverse__github_create_issue only when explicitly asked to create an issue.\n";
+  }
+  if (activeIntegrations.includes("notion")) {
+    integrationInstructions += "- NOTION: Use omniverse__notion_search to find pages and databases; use omniverse__notion_add_task only when explicitly asked to create a task.\n";
+  }
+  if (activeIntegrations.includes("slack")) {
+    integrationInstructions += "- SLACK: Use omniverse__slack_send_message only when explicitly asked to send a Slack message.\n";
+  }
+
+  const dynamicSystemPrompt = `${SYSTEM_PROMPT}
+
+## Available Integrations for this User:
+${integrationInstructions || "- No external integrations connected yet.\n"}
+
+User Context:
+- User Name: ${userProfile.name}
+- User Email: ${userProfile.email}
+- Current Local Time: ${localTimeStr}
+- Current Time (UTC): ${currentTime}
+- Timezone Offset: +05:30 (IST)
+- Allowed Folders: ${allowedPaths}
+
+IMPORTANT: When calculating ISO 8601 strings for tool calls (e.g. 'startTime'), YOU MUST INCLUDE THE TIMEZONE OFFSET +05:30 (e.g., 2026-04-22T17:00:00+05:30) to ensure the meeting is scheduled in the correct local time. Always use the full absolute paths listed above for any file operations.`;
 
   const conversationMessages: ChatMessage[] = [
     { role: "system", content: dynamicSystemPrompt },
@@ -134,6 +192,7 @@ export async function streamOpenAIWithTools(
       messages: conversationMessages,
       tools: groqTools.length > 0 ? groqTools : undefined,
       tool_choice: groqTools.length > 0 ? "auto" : undefined,
+      reasoning_effort: "low",
       stream: true,
       max_tokens: 2048,
     });
@@ -148,7 +207,7 @@ export async function streamOpenAIWithTools(
         if (delta?.content) {
           currentText += delta.content;
           fullText += delta.content;
-          onEvent({ type: "text", delta: delta.content });
+          await onEvent({ type: "text", delta: delta.content });
         }
 
         if (delta?.tool_calls) {
@@ -207,7 +266,7 @@ export async function streamOpenAIWithTools(
       toolCall.function.name = cleanName;
 
       const displayName = cleanName.replace(/__/g, " → ").replace(/_/g, " ");
-      onEvent({
+      await onEvent({
         type: "tool_start",
         toolCallId: toolCall.id,
         name: cleanName,
@@ -224,7 +283,7 @@ export async function streamOpenAIWithTools(
         const resultContent =
           typeof result === "string" ? result : JSON.stringify(result, null, 2);
 
-        onEvent({
+        await onEvent({
           type: "tool_result",
           toolCallId: toolCall.id,
           content: resultContent,
@@ -237,7 +296,7 @@ export async function streamOpenAIWithTools(
         });
       } catch (err) {
         const errorMsg = err instanceof Error ? err.message : "Tool execution failed";
-        onEvent({
+        await onEvent({
           type: "tool_error",
           toolCallId: toolCall.id,
           error: errorMsg,
@@ -252,7 +311,7 @@ export async function streamOpenAIWithTools(
     }
   }
 
-  onEvent({ type: "done", fullText });
+  await onEvent({ type: "done", fullText });
   return fullText;
 }
 

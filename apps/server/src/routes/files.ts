@@ -17,7 +17,14 @@ filesRouter.get("/", async (c) => {
     take: 100,
   });
 
-  return c.json({ success: true, data: files });
+  return c.json({
+    success: true,
+    data: files.map((file) => ({
+      ...file,
+      size: Number(file.size),
+      metadata: file.metadata ? JSON.parse(file.metadata) : null,
+    })),
+  });
 });
 
 /**
@@ -45,7 +52,7 @@ filesRouter.post("/register", async (c) => {
       mimeType: body.mimeType,
       size: body.size,
       previewUrl: body.previewUrl,
-      metadata: (body.metadata ?? {}) as any,
+      metadata: JSON.stringify(body.metadata ?? {}),
     },
   });
   
@@ -58,7 +65,14 @@ filesRouter.post("/register", async (c) => {
     });
   }
 
-  return c.json({ success: true, data: file });
+  return c.json({
+    success: true,
+    data: {
+      ...file,
+      size: Number(file.size),
+      metadata: file.metadata ? JSON.parse(file.metadata) : null,
+    },
+  });
 });
 
 /**

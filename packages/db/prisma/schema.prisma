@@ -6,9 +6,8 @@ generator client {
 }
 
 datasource db {
-  provider  = "postgresql"
-  url       = env("DATABASE_URL")
-  directUrl = env("DIRECT_URL")
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
 }
 
 // ── User ─────────────────────────────────────
@@ -34,11 +33,11 @@ model Integration {
   userId       String
   service      String    // ServiceName enum value
   // Encrypted with AES-256-GCM using ENCRYPTION_KEY + user-specific salt
-  accessToken  String    @db.Text
-  refreshToken String?   @db.Text
+  accessToken  String
+  refreshToken String?
   expiresAt    DateTime?
-  scopes       String[]
-  metadata     Json?     // extra service-specific data
+  scopes       String
+  metadata     String?   // serialized extra service-specific data
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
@@ -68,9 +67,9 @@ model Message {
   id             String   @id @default(cuid())
   conversationId String
   role           String   // "user" | "assistant" | "system"
-  content        String   @db.Text
+  content        String
   // JSON array of ToolCall objects
-  toolCalls      Json     @default("[]")
+  toolCalls      String   @default("[]")
   // Pinecone embedding ID for RAG
   embeddingId    String?
   createdAt      DateTime @default(now())
@@ -92,7 +91,7 @@ model File {
   previewUrl String?
   size       BigInt   @default(0)
   // JSON metadata (Drive file ID, etc.)
-  metadata   Json?
+  metadata   String?
   createdAt  DateTime @default(now())
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)

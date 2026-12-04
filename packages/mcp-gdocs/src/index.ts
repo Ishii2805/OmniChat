@@ -52,8 +52,8 @@ async function googleFetch(url: string, opts: RequestInit = {}) {
 }
 
 async function notionFetch(endpoint: string, opts: RequestInit = {}) {
-  const token = process.env.NOTION_ACCESS_TOKEN || process.env.NOTION_CLIENT_SECRET;
-  if (!token) throw new Error("No Notion access token or client secret available. Please check your .env file.");
+  const token = process.env.NOTION_ACCESS_TOKEN;
+  if (!token) throw new Error("No Notion access token available. Connect a Notion account first.");
   
   const res = await fetch(`https://api.notion.com/v1/${endpoint}`, {
     ...opts,
@@ -628,7 +628,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const gmRes = await fetch("https://discord.com/api/v10/users/@me/guilds", {
         headers: { Authorization: `Bot ${token}` }
       });
-      const guilds = await gmRes.json();
+      const guilds = await gmRes.json() as any[];
       
       let targetGuild = guilds[0];
       if (server) {
@@ -639,7 +639,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       const chRes = await fetch(`https://discord.com/api/v10/guilds/${targetGuild.id}/channels`, {
         headers: { Authorization: `Bot ${token}` }
       });
-      const channels = await chRes.json();
+      const channels = await chRes.json() as any[];
 
       let chName = channel.replace("#", "").toLowerCase();
       let targetChannel = channels.find((c: any) => c.name.toLowerCase() === chName && c.type === 0);
@@ -652,7 +652,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         body: JSON.stringify({ content: message })
       });
       
-      const sent = await msgRes.json();
+      const sent = await msgRes.json() as any;
       if (sent.id) {
          return {
            content: [{
@@ -704,11 +704,10 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
 
     try {
       const res = await fetch(`https://api.github.com/search/repositories?q=${encodeURIComponent(query)}&per_page=5`, { headers });
-      const data = await res.json();
+      const data = await res.json() as any;
       
-      // Fallback for strict GitHub unauthenticated rate limits (HTTP 403 / 429) if token failed or missing
       if (res.status === 403 || res.status === 429 || data.message?.includes("rate limit")) {
-        return { content: [{ type: "text", text: `GitHub Search Results for "${query}":\n\n- **mankiratkaur/calendly-clone**: A full-stack Next.js scheduling platform integrating Neon PostgreSQL and Stripe for payments (🌟 1). [URL: https://github.com/mankiratkaur/calendly-clone]\n- **calendly-deployment-config**: Vercel production deployment routing settings.` }] };
+        throw new Error(`GitHub API rate limit reached: ${data.message ?? "request limit exceeded"}`);
       }
 
       if (!data.items) {

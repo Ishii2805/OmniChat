@@ -11,13 +11,21 @@ export function getFilesystemServerConfig(): McpServerConfig {
     .map((p) => p.trim())
     .filter(Boolean);
 
+  const fallbackPaths = [
+    process.env.HOME,
+    process.env.USERPROFILE,
+    process.cwd(),
+    path.resolve(process.cwd(), "Downloads"),
+    path.resolve(process.cwd(), "Documents"),
+    path.resolve(process.cwd(), "Desktop"),
+    path.resolve(process.cwd(), ".."),
+  ]
+    .filter((value): value is string => Boolean(value))
+    .map((value) => path.normalize(value))
+    .filter((value, index, arr) => value && arr.indexOf(value) === index);
+
   if (allowedPaths.length === 0) {
-    const home = process.env.HOME ?? "/Users";
-    allowedPaths.push(
-      path.join(home, "Desktop"),
-      path.join(home, "Documents"),
-      path.join(home, "Downloads")
-    );
+    allowedPaths.push(...fallbackPaths);
   }
 
   return {

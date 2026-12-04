@@ -21,7 +21,7 @@ interface ChatPanelProps {
 }
 
 export function ChatPanel({ conversationId }: ChatPanelProps) {
-  const { data: session } = useSession();
+  const { data: session, status: sessionStatus } = useSession();
   const userId = (session?.user as { id?: string })?.id ?? "";
 
   const {
@@ -41,10 +41,19 @@ export function ChatPanel({ conversationId }: ChatPanelProps) {
   const { addToolCall, updateToolCall, clearToolCalls, activeToolCalls } = useUIStore();
 
   const [input, setInput] = useState("");
+  const [chatError, setChatError] = useState<string | null>(null);
   const [isAtBottom, setIsAtBottom] = useState(true);
   const [isDragging, setIsDragging] = useState(false);
   const [attachments, setAttachments] = useState<{ id: string; file: File; preview: string; name: string }[]>([]);
   const [pendingNewMsg, setPendingNewMsg] = useState<Message | null>(null);
+
+  useEffect(() => {
+    if (sessionStatus === "authenticated" && !userId) {
+      setChatError("Your account ID is still loading. Refresh this page to reconnect your session.");
+    } else if (userId) {
+      setChatError(null);
+    }
+  }, [sessionStatus, userId]);
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
@@ -109,6 +118,7 @@ export function ChatPanel({ conversationId }: ChatPanelProps) {
     const finalMessage = message || (attachments.length ? "Attached files" : "");
     const currentAttachments = [...attachments];
     
+    setChatError(null);
     setInput("");
     setAttachments([]);
     setIsStreaming(true);
@@ -118,40 +128,44 @@ export function ChatPanel({ conversationId }: ChatPanelProps) {
     let resolvedConvId: string | undefined = currentConvId;
 
     // Convert attachments for API
-    const apiAttachments = await Promise.all(
-      currentAttachments.map(async (a) => ({
-        name: a.file.name,
-        mimeType: a.file.type,
-        data: await toBase64(a.file),
-      }))
-    );
-
-    // Register files for RAG indexing
-    await Promise.all(
-      currentAttachments.map(async (a) => {
-        const isText = a.file.type.startsWith("text/") || 
-                      a.file.name.endsWith(".md") || 
-                      a.file.name.endsWith(".txt") || 
-                      a.file.name.endsWith(".ts") || 
-                      a.file.name.endsWith(".js") ||
-                      a.file.name.endsWith(".json");
-        
-        let content;
-        if (isText) {
-          content = await a.file.text();
-        }
-
-        return registerFile({
-          userId,
-          source: "chat_upload",
-          path: `uploads/${a.file.name}`,
+    let apiAttachments: { name: string; mimeType: string; data: string }[];
+    try {
+      apiAttachments = await Promise.all(
+        currentAttachments.map(async (a) => ({
           name: a.file.name,
           mimeType: a.file.type,
-          size: a.file.size,
-          content, // Only send text content for indexing
-        });
-      })
-    );
+          data: await toBase64(a.file),
+        }))
+      );
+
+      await Promise.all(
+        currentAttachments.map(async (a) => {
+          const isText = a.file.type.startsWith("text/") ||
+                        a.file.name.endsWith(".md") ||
+                        a.file.name.endsWith(".txt") ||
+                        a.file.name.endsWith(".ts") ||
+                        a.file.name.endsWith(".js") ||
+                        a.file.name.endsWith(".json");
+
+          const content = isText ? await a.file.text() : undefined;
+
+          return registerFile({
+            userId,
+            source: "chat_upload",
+            path: `uploads/${a.file.name}`,
+            name: a.file.name,
+            mimeType: a.file.type,
+            size: a.file.size,
+            content,
+          });
+        })
+      );
+    } catch (err) {
+      setChatError(err instanceof Error ? err.message : "Unable to prepare attachments.");
+      setInput(message);
+      setIsStreaming(false);
+      return;
+    }
 
     // Optimistically add user message
     const tempUserMsgId = `temp-user-${Date.now()}`;
@@ -229,6 +243,20 @@ export function ChatPanel({ conversationId }: ChatPanelProps) {
 
           case "error":
             console.error("[Chat error]", event.message);
+            setChatError(event.message);
+            setInput(message);
+            if (!currentConvId && event.conversationId) {
+              addConversation({
+                id: event.conversationId,
+                userId,
+                title: message.slice(0, 60),
+                createdAt: new Date(),
+                updatedAt: new Date(),
+                messages: [{ ...newUserMsg, conversationId: event.conversationId }],
+              });
+              setActiveConversation(event.conversationId);
+            }
+            setPendingNewMsg(null);
             setIsStreaming(false);
             setStreamingMessage(null);
             break;
@@ -236,6 +264,9 @@ export function ChatPanel({ conversationId }: ChatPanelProps) {
       }
     } catch (err) {
       console.error("[Stream error]", err);
+      setChatError(err instanceof Error ? err.message : "The chat request failed.");
+      setInput(message);
+      setPendingNewMsg(null);
     } finally {
       setIsStreaming(false);
       clearToolCalls();
@@ -312,6 +343,16 @@ export function ChatPanel({ conversationId }: ChatPanelProps) {
             <ToolCallIndicator key={tc.toolCallId} toolCall={tc} />
           ))}
         </AnimatePresence>
+
+        {chatError && (
+          <div
+            role="alert"
+            className="mx-auto my-3 max-w-3xl rounded-xl px-4 py-3 text-sm"
+            style={{ color: "var(--error)", background: "var(--error-bg)" }}
+          >
+            {chatError}
+          </div>
+        )}
 
         <div ref={messagesEndRef} />
       </div>
@@ -436,6 +477,7 @@ export function ChatPanel({ conversationId }: ChatPanelProps) {
                 <motion.button
                   onClick={() => handleSend()}
                   disabled={(!input.trim() && attachments.length === 0) || !userId}
+                  title={!userId ? "Your account session is still loading" : undefined}
                   className={cn(
                     "flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-all",
                     (input.trim() || attachments.length > 0) && userId ? "opacity-100 cursor-pointer" : "opacity-35 cursor-not-allowed"

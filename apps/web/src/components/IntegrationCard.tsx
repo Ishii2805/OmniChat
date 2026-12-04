@@ -89,6 +89,7 @@ export function IntegrationCard({
   isLoading,
 }: IntegrationCardProps) {
   const isConnected = !!integration && integration.status === "connected";
+  const isConfigured = !!integration && integration.status === "configured";
   const isExpired = integration?.status === "expired";
   const isFilesystem = definition.service === "filesystem";
 
@@ -96,6 +97,8 @@ export function IntegrationCard({
     ? "connected"
     : isConnected
     ? "connected"
+    : isConfigured
+    ? "configured"
     : isExpired
     ? "expired"
     : "disconnected";
@@ -122,10 +125,18 @@ export function IntegrationCard({
           </div>
           <p className="text-xs text-slate-500 leading-relaxed">{definition.description}</p>
 
-          {integration && (
+          {!integration && !isFilesystem && !["google", "github"].includes(definition.oauthProvider ?? "") && (
+            <p className="text-[10px] text-amber-500/80 mt-1">
+              User OAuth is not available for this service in this build.
+            </p>
+          )}
+
+          {integration && (isConnected || isConfigured || isExpired) && (
             <p className="text-[10px] text-slate-700 mt-1">
               {isExpired ? (
                 <span className="text-amber-600">Token expired — reconnect required</span>
+              ) : isConfigured ? (
+                <span className="text-slate-400">Configured with server-managed credentials</span>
               ) : (
                 <span>
                   Connected · {integration.scopes?.length ?? 0} scope(s)
@@ -159,7 +170,7 @@ export function IntegrationCard({
               {isLoading ? <Loader2 size={11} className="animate-spin" /> : <WifiOff size={11} />}
               Disconnect
             </button>
-          ) : (
+          ) : definition.oauthProvider === "google" || definition.oauthProvider === "github" ? (
             <button
               onClick={() => onConnect(definition.service, definition.oauthProvider)}
               disabled={isLoading}
@@ -175,6 +186,20 @@ export function IntegrationCard({
                 <ExternalLink size={10} className="opacity-60" />
               )}
             </button>
+          ) : isConfigured ? (
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-slate-400"
+              style={{ background: "rgba(255,255,255,0.04)", border: "1px solid rgba(255,255,255,0.08)" }}>
+              Server configured
+            </span>
+          ) : (
+            <button
+              type="button"
+              disabled
+              title="OAuth connection is not implemented for this service yet"
+              className="btn-primary text-xs px-3 py-1.5 opacity-40 cursor-not-allowed"
+            >
+              Not available
+            </button>
           )}
         </div>
       </div>
@@ -182,13 +207,21 @@ export function IntegrationCard({
   );
 }
 
-function StatusBadge({ status }: { status: "connected" | "expired" | "disconnected" }) {
+function StatusBadge({ status }: { status: "connected" | "configured" | "expired" | "disconnected" }) {
   if (status === "connected") {
     return (
       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-emerald-400"
         style={{ background: "rgba(16,185,129,0.1)" }}>
         <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse-slow" />
         Connected
+      </span>
+    );
+  }
+  if (status === "configured") {
+    return (
+      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium text-sky-300"
+        style={{ background: "rgba(56,189,248,0.1)" }}>
+        Server configured
       </span>
     );
   }

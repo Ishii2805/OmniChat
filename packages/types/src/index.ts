@@ -31,7 +31,7 @@ export interface Integration {
   updatedAt: Date;
 }
 
-export type IntegrationStatus = "connected" | "expired" | "disconnected" | "pending";
+export type IntegrationStatus = "connected" | "configured" | "expired" | "disconnected" | "pending";
 
 export interface IntegrationWithStatus extends Integration {
   status: IntegrationStatus;

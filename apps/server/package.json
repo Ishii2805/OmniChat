@@ -8,6 +8,7 @@
     "dev": "tsx watch src/index.ts",
     "build": "tsc && tsc-alias",
     "start": "node dist/index.js",
+    "test": "node --import tsx --test --test-reporter=tap src/lib/ai.test.ts src/lib/rag.test.ts ../../apps/web/src/lib/githubOAuthState.test.ts",
     "type-check": "tsc --noEmit"
   },
   "dependencies": {

@@ -22,41 +22,48 @@ integrationsRouter.get("/", async (c) => {
       expiresAt: true,
       createdAt: true,
       updatedAt: true,
-      // Never return raw tokens
-      accessToken: false,
+      accessToken: true,
       refreshToken: false,
     },
   });
 
-  // Determine status per integration
+  // Determine status per integration. Never treat placeholder tokens as credentials.
   const now = new Date();
-  const dbIntegrations = integrations.map((intg) => ({
-    ...intg,
-    status: intg.expiresAt && intg.expiresAt < now ? "expired" : "connected",
-  }));
-
-  // Synthetic integrations for services with environmental keys
-  const envServices = [
-    { service: "slack", check: process.env.SLACK_CLIENT_ID || process.env.SLACK_BOT_TOKEN },
-    { service: "notion", check: process.env.NOTION_CLIENT_ID || process.env.NOTION_CLIENT_SECRET },
-    { service: "discord", check: process.env.DISCORD_BOT_TOKEN },
-    { service: "zoom", check: process.env.ZOOM_CLIENT_ID },
-    { service: "github", check: process.env.GITHUB_CLIENT_ID },
-  ];
-
-  const syntheticIntegrations = envServices
-    .filter(s => s.check && !dbIntegrations.some(di => di.service === s.service))
-    .map(s => ({
-      id: `env-${s.service}`,
-      service: s.service,
-      scopes: ["system-level"],
-      expiresAt: null,
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      status: "connected",
+  const dbIntegrations = integrations
+    .filter((intg) => !decrypt(intg.accessToken).startsWith("mock_"))
+    .map(({ accessToken: _accessToken, ...intg }) => ({
+      ...intg,
+      scopes: JSON.parse(intg.scopes || "[]"),
+      status: intg.expiresAt && intg.expiresAt < now ? "expired" : "connected",
     }));
 
-  return c.json({ success: true, data: [...dbIntegrations, ...syntheticIntegrations] });
+  // These services use server-managed credentials rather than a user OAuth token.
+  const configuredServices = [
+    {
+      service: "discord",
+      configured: Boolean(process.env.DISCORD_BOT_TOKEN),
+    },
+    {
+      service: "zoom",
+      configured: Boolean(
+        process.env.ZOOM_ACCOUNT_ID &&
+        process.env.ZOOM_CLIENT_ID &&
+        process.env.ZOOM_CLIENT_SECRET
+      ),
+    },
+  ]
+    .filter((entry) => entry.configured && !dbIntegrations.some((item) => item.service === entry.service))
+    .map(({ service }) => ({
+      id: `server-${service}`,
+      service,
+      scopes: ["server-managed"],
+      expiresAt: null,
+      createdAt: now,
+      updatedAt: now,
+      status: "configured",
+    }));
+
+  return c.json({ success: true, data: [...dbIntegrations, ...configuredServices] });
 });
 
 const upsertSchema = z.object({
@@ -76,6 +83,9 @@ const upsertSchema = z.object({
  */
 integrationsRouter.post("/", zValidator("json", upsertSchema), async (c) => {
   const body = c.req.valid("json");
+  if (/^(mock|placeholder)_/i.test(body.accessToken)) {
+    return c.json({ success: false, error: "Placeholder tokens cannot be connected." }, 400);
+  }
 
   // Ensure user exists
   const user = await prisma.user.findUnique({ where: { id: body.userId } });
@@ -93,15 +103,15 @@ integrationsRouter.post("/", zValidator("json", upsertSchema), async (c) => {
       accessToken: encryptedAccess,
       refreshToken: encryptedRefresh,
       expiresAt: body.expiresAt ? new Date(body.expiresAt) : null,
-      scopes: body.scopes,
-      metadata: (body.metadata ?? {}) as any,
+      scopes: JSON.stringify(body.scopes),
+      metadata: JSON.stringify(body.metadata ?? {}),
     },
     update: {
       accessToken: encryptedAccess,
       refreshToken: encryptedRefresh,
       expiresAt: body.expiresAt ? new Date(body.expiresAt) : null,
-      scopes: body.scopes,
-      metadata: (body.metadata ?? {}) as any,
+      scopes: JSON.stringify(body.scopes),
+      metadata: JSON.stringify(body.metadata ?? {}),
     },
     select: {
       id: true,
@@ -113,7 +123,10 @@ integrationsRouter.post("/", zValidator("json", upsertSchema), async (c) => {
     },
   });
 
-  return c.json({ success: true, data: integration });
+  return c.json({
+    success: true,
+    data: { ...integration, scopes: JSON.parse(integration.scopes || "[]") },
+  });
 });
 
 /**

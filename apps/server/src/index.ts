@@ -1,9 +1,10 @@
-import "dotenv/config";
+import "./lib/env.js";
 import { serve } from "@hono/node-server";
 import { Hono } from "hono";
 import { logger } from "hono/logger";
 import { cors } from "hono/cors";
 import { prettyJSON } from "hono/pretty-json";
+import { prisma } from "@omnichat/db";
 import { chatRouter } from "./routes/chat.js";
 import { integrationsRouter } from "./routes/integrations.js";
 import { filesRouter } from "./routes/files.js";
@@ -49,7 +50,17 @@ app.onError((err, c) => {
 });
 
 // ── Start ────────────────────────────────────────────────────
-const port = Number(process.env.PORT ?? 3001);
+const port = Number(process.env.PORT ?? 3003);
+
+void prisma
+  .$connect()
+  .then(() => {
+    console.log("[DB] Prisma connected successfully.");
+  })
+  .catch((error) => {
+    console.error("[DB] Prisma connection failed. Ensure DATABASE_URL is valid and the database is accessible.", error);
+  });
+
 serve({ fetch: app.fetch, port }, () => {
   console.log(`\n🚀 OmniChat Server running on http://localhost:${port}`);
   console.log(`   Health: http://localhost:${port}/health\n`);
